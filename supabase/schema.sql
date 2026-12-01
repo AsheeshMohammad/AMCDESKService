@@ -529,3 +529,162 @@ grant execute on function public.create_tenant(text, text, text) to authenticate
 
 grant select, update, delete on public.tenants to authenticated;
 grant select, update, delete on public.tenant_memberships to authenticated;
+
+create extension if not exists pg_cron;
+
+create schema if not exists audit;
+revoke all on schema audit from public, anon, authenticated;
+
+create table if not exists audit.row_change_log (
+  id bigint generated always as identity primary key,
+  transaction_id bigint not null,
+  occurred_at timestamptz not null default clock_timestamp(),
+  actor_id uuid,
+  tenant_id uuid,
+  table_schema text not null,
+  table_name text not null,
+  operation text not null check (operation in ('INSERT', 'UPDATE', 'DELETE')),
+  record_id text not null,
+  changed_fields text[] not null default '{}'
+);
+alter table audit.row_change_log enable row level security;
+
+create index if not exists row_change_log_occurred_at_idx
+  on audit.row_change_log (occurred_at desc);
+create index if not exists row_change_log_tenant_occurred_at_idx
+  on audit.row_change_log (tenant_id, occurred_at desc);
+create index if not exists row_change_log_transaction_id_idx
+  on audit.row_change_log (transaction_id);
+
+create or replace function audit.log_row_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, audit
+as $$
+declare
+  old_row jsonb;
+  new_row jsonb;
+  logged_row jsonb;
+  row_tenant_id uuid;
+  row_record_id text;
+  fields_changed text[];
+begin
+  if tg_op = 'INSERT' then
+    new_row := to_jsonb(new);
+    logged_row := new_row;
+    select coalesce(array_agg(field.key order by field.key), array[]::text[])
+      into fields_changed
+      from jsonb_object_keys(new_row) as field(key);
+  elsif tg_op = 'UPDATE' then
+    old_row := to_jsonb(old);
+    new_row := to_jsonb(new);
+    logged_row := new_row;
+    select coalesce(array_agg(field.key order by field.key), array[]::text[])
+      into fields_changed
+      from jsonb_each(new_row) as field(key, value)
+      where old_row -> field.key is distinct from field.value;
+  else
+    old_row := to_jsonb(old);
+    logged_row := old_row;
+    select coalesce(array_agg(field.key order by field.key), array[]::text[])
+      into fields_changed
+      from jsonb_object_keys(old_row) as field(key);
+  end if;
+
+  if tg_table_name = 'tenants' then
+    row_tenant_id := nullif(logged_row ->> 'id', '')::uuid;
+  else
+    row_tenant_id := nullif(logged_row ->> 'tenant_id', '')::uuid;
+  end if;
+
+  row_record_id := coalesce(
+    logged_row ->> 'id',
+    concat_ws(':', logged_row ->> 'tenant_id', logged_row ->> 'user_id')
+  );
+
+  insert into audit.row_change_log (
+    transaction_id,
+    actor_id,
+    tenant_id,
+    table_schema,
+    table_name,
+    operation,
+    record_id,
+    changed_fields
+  )
+  values (
+    txid_current(),
+    auth.uid(),
+    row_tenant_id,
+    tg_table_schema,
+    tg_table_name,
+    tg_op,
+    row_record_id,
+    fields_changed
+  );
+
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function audit.purge_expired_row_changes()
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, audit
+as $$
+begin
+  delete from audit.row_change_log
+  where occurred_at < now() - interval '90 days';
+end;
+$$;
+
+revoke all on function audit.log_row_change() from public, anon, authenticated;
+revoke all on function audit.purge_expired_row_changes() from public, anon, authenticated;
+
+do $$
+declare
+  table_name text;
+  existing_job record;
+begin
+  foreach table_name in array array[
+    'tenants',
+    'tenant_memberships',
+    'customers',
+    'purifier_units',
+    'technicians',
+    'service_jobs',
+    'amc_contracts',
+    'inventory_spares',
+    'inventory_transactions',
+    'ro_catalog',
+    'invoices',
+    'whatsapp_messages',
+    'notification_rules',
+    'service_readings'
+  ]
+  loop
+    execute format('drop trigger if exists audit_row_change on public.%I', table_name);
+    execute format(
+      'create trigger audit_row_change after insert or update or delete on public.%I for each row execute function audit.log_row_change()',
+      table_name
+    );
+  end loop;
+
+  for existing_job in
+    select jobid from cron.job where jobname = 'audit-row-change-retention'
+  loop
+    perform cron.unschedule(existing_job.jobid);
+  end loop;
+
+  perform cron.schedule(
+    'audit-row-change-retention',
+    '17 3 * * *',
+    'select audit.purge_expired_row_changes();'
+  );
+end;
+$$;

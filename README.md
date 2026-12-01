@@ -21,6 +21,17 @@ AMC Desk is a multi-tenant service-operations app built with Next.js, Supabase A
    npm run dev
    ```
 
+If a verification email does not arrive, check **Supabase Dashboard → Authentication → Logs** and your SMTP provider logs for send errors, confirm email signup is enabled, verify the sender/domain settings, and check spam/rate limits. Supabase's built-in mailer is intended for testing and may restrict recipients; configure custom SMTP for production delivery. Ensure the confirmation template uses `{{ .ConfirmationURL }}`. The redirect setting controls where a verified user lands; SMTP/provider settings control whether the email is delivered.
+
+To inspect recent audit entries in the Supabase SQL Editor, run:
+
+```sql
+select occurred_at, transaction_id, actor_id, tenant_id, table_name, operation, record_id, changed_fields
+from audit.row_change_log
+order by occurred_at desc
+limit 100;
+```
+
 From the sign-in screen choose **Register Company**, enter the company and admin details, then finish registration. The database creates a company slug and owner membership atomically. The slug is based on the company name (for example, `ROControl` becomes `rocontrol`); if that subdomain is taken, a number is appended. The registration-complete screen shows the workspace link, such as `https://rocontrol.amcdesks.online`. To make company links accessible, point both `amcdesks.online` and a wildcard `*.amcdesks.online` DNS record to this app deployment, and configure the hosting provider with the root domain and wildcard domain using TLS. Supabase sessions are shared between the platform and company subdomains using Secure, SameSite cookies.
 
 ## Backend included
@@ -32,6 +43,7 @@ From the sign-in screen choose **Register Company**, enter the company and admin
 - Tenant-scoped table operations for customer creation, job booking, status updates, and dashboard totals.
 - Tenant-first indexes and paginated customer/job tables in the UI.
 - The selected workspace, page, and color theme persist across refreshes in the current browser tab. Dashboard and report summaries use a short-lived session cache with background refresh; customer and service records are not cached in browser storage.
+- Committed inserts, updates, and deletes on application tables are recorded in the private `audit.row_change_log` schema/table for 90 days. Logs capture actor, tenant, table, record ID, transaction ID, operation, and changed column names, but not customer field values. Query them from the Supabase SQL Editor; failed/rolled-back writes and Auth email delivery are not captured by these database triggers and must be checked in PostgreSQL/Supabase provider logs.
 
 The UI supports creating customers, service jobs, AMC contracts, technicians, stock items, catalog items, invoices, and notification rules, plus service-job status updates. Reports can graph customer growth, job volume/status, AMC contract end dates, and paid revenue as interactive 2D bar, line, pie, and donut charts, plus 3D columns and trends.
 

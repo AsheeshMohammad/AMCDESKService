@@ -415,6 +415,7 @@ function AuthScreen({ authLinkError, onAuthenticated }: { authLinkError: string;
       <div className="brand-symbol"><Droplets size={18} /></div><div className="eyebrow">AMC DESK</div>
       <h1>Check your email</h1>
       <p>We sent a confirmation link to <strong>{confirmationEmail}</strong>. Open the newest email link to verify your account, then sign in.</p>
+      <p>If it doesn't arrive, check spam and configure SMTP under Supabase Authentication settings. You can resend the confirmation below.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
       <button type="button" className="button primary full-button" onClick={() => void resendConfirmation()} disabled={busy}>{busy ? 'Sending…' : 'Resend confirmation email'}</button>
