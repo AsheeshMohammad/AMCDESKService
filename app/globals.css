@@ -1193,6 +1193,18 @@ td small { display: block; margin-top: 4px; color: #718198; font-size: 9px; }
 .auth-card .full-button { min-height: 44px; border-radius: 9px; font-size: 13px; }
 .auth-card .text-button { color: #356bd6; font-size: 11px; }
 .auth-card .text-button:hover { color: #1d4ed8; }
+.registration-success .workspace-link {
+  overflow-wrap: anywhere;
+  padding: 13px 14px;
+  color: #1d4ed8;
+  background: #eff5ff;
+  border: 1px solid #d5e4ff;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+}
+.registration-success .registration-note { font-size: 11px; }
 
 .app-shell[data-theme="light"] {
   --border: #e4eaf2;
@@ -1639,6 +1651,7 @@ td small { display: block; margin-top: 4px; color: #718198; font-size: 9px; }
 .breadcrumb { min-width: 0; overflow: hidden; }
 .breadcrumb > span, .breadcrumb > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .report-builder, .report-visualization, .report-chart-shell { min-width: 0; }
+.mobile-bottom-nav { display: none; }
 
 @media (max-width: 900px) {
   .breadcrumb > span { display: none; }
@@ -1654,4 +1667,48 @@ td small { display: block; margin-top: 4px; color: #718198; font-size: 9px; }
   .topbar-left { gap: 6px; }
   .breadcrumb { max-width: 118px; }
   .topbar-brand strong { font-size: 10px; }
+  .mobile-bottom-nav {
+    position: fixed;
+    z-index: 38;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    left: 8px;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: 68px;
+    padding: 6px 4px 5px;
+    background: rgba(17, 27, 43, .96);
+    border: 1px solid #26344a;
+    border-radius: 18px;
+    box-shadow: 0 12px 35px rgba(2, 7, 18, .38);
+    backdrop-filter: blur(16px);
+  }
+  .app-shell[data-theme="light"] .mobile-bottom-nav {
+    background: rgba(255, 255, 255, .96);
+    border-color: #dfe6ef;
+    box-shadow: 0 12px 35px rgba(20, 42, 75, .16);
+  }
+  .mobile-bottom-nav button {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0;
+    color: #7f90a7;
+    background: transparent;
+    border-radius: 12px;
+    font-size: 9px;
+  }
+  .mobile-bottom-nav button.active {
+    color: #77a6ff;
+    background: rgba(37, 99, 235, .12);
+  }
+  .app-shell[data-theme="light"] .mobile-bottom-nav button { color: #718096; }
+  .app-shell[data-theme="light"] .mobile-bottom-nav button.active { color: #2563eb; }
+  .help-chat-launcher {
+    right: 14px;
+    bottom: 86px;
+  }
 }

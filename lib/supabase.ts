@@ -1,17 +1,18 @@
 'use client'
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { platformDomain } from '@/lib/domain'
 
 let client: SupabaseClient | null = null
 
-const sharedCookieDomain = 'amcdesk.com'
+const sharedCookieDomain = `.${platformDomain}`
 const sharedCookieMaxAge = 60 * 60 * 24 * 365
 const sharedCookieChunkSize = 3000
 
 function usesSharedAuthCookie() {
   if (typeof window === 'undefined' || window.location.protocol !== 'https:') return false
   const hostname = window.location.hostname.toLowerCase()
-  return hostname === sharedCookieDomain || hostname.endsWith(`.${sharedCookieDomain}`)
+  return hostname === platformDomain || hostname.endsWith(`.${platformDomain}`)
 }
 
 function cookieNameForStorageKey(key: string) {

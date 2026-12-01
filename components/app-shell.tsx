@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import Workspace, { type ViewKey } from '@/components/workspace'
 import HelpChat from '@/components/help-chat'
+import { platformDomain, tenantWorkspaceUrl } from '@/lib/domain'
 import { getSupabaseClient } from '@/lib/supabase'
 
 type Tenant = {
@@ -61,8 +62,6 @@ function isTenant(value: unknown): value is Tenant {
 const savedPageKey = 'amc-desk:last-page'
 const savedTenantKey = 'amc-desk:last-tenant'
 const savedThemeKey = 'amc-desk:theme'
-const platformDomain = 'amcdesk.com'
-
 function isViewKey(value: string | null): value is ViewKey {
   return navigation.some(({ name }) => name === value)
 }
@@ -74,6 +73,11 @@ function currentPlatformTenantSlug() {
   return hostname.endsWith(`.${platformDomain}`)
     ? hostname.slice(0, -(platformDomain.length + 1))
     : null
+}
+
+function authLinkErrorFromHash() {
+  if (typeof window === 'undefined') return ''
+  return new URLSearchParams(window.location.hash.slice(1)).get('error_code') ?? ''
 }
 
 function initialPage(): ViewKey {
@@ -109,8 +113,10 @@ export default function AppShell() {
   const [tenantLoading, setTenantLoading] = useState(true)
   const [tenantError, setTenantError] = useState('')
   const [platformTenantSlug] = useState(currentPlatformTenantSlug)
+  const [authLinkError] = useState(authLinkErrorFromHash)
   const [page, setPage] = useState<ViewKey>(initialPage)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [registrationComplete, setRegistrationComplete] = useState<Tenant | null>(null)
   const [notice, setNotice] = useState('')
   const [noticeUrl, setNoticeUrl] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>(initialTheme)
@@ -233,7 +239,7 @@ export default function AppShell() {
   }
 
   if (!userEmail) {
-    return <AuthScreen onAuthenticated={(email) => setUserEmail(email)} />
+    return <AuthScreen authLinkError={authLinkError} onAuthenticated={(email) => setUserEmail(email)} />
   }
 
   if (tenantLoading) {
@@ -244,14 +250,25 @@ export default function AppShell() {
     return <div className="auth-screen"><div className="panel auth-card"><h1>Workspace unavailable</h1><p>{tenantError}</p><button className="button" onClick={signOut}>Sign out</button></div></div>
   }
 
+  if (registrationComplete) {
+    const workspaceUrl = tenantWorkspaceUrl(registrationComplete.slug)
+    return <div className="auth-screen"><section className="panel auth-card registration-success">
+      <div className="brand-symbol"><Droplets size={18} /></div>
+      <div className="eyebrow">AMC DESK</div>
+      <h1>Your company is registered</h1>
+      <p>Your {registrationComplete.name} workspace is ready. Save this link to sign in and manage your company:</p>
+      <a className="workspace-link" href={workspaceUrl}>{workspaceUrl.replace('https://', '')}</a>
+      <a className="button primary full-button" href={workspaceUrl}>Open {registrationComplete.name} workspace</a>
+      <p className="registration-note">You are signed in with the account used to register this company. The domain must route wildcard subdomains to AMC Desk with TLS for this link to open.</p>
+    </section></div>
+  }
+
   if (!selectedTenant) {
     return <CreateWorkspace onCreated={(tenant) => {
       setTenants([tenant])
       setTenantRoles({ [tenant.id]: 'owner' })
       selectTenant(tenant.id)
-      setNotice('Company registered. Your URL:')
-      setNoticeUrl(`https://${tenant.slug}.amcdesk.com`)
-      window.setTimeout(() => { setNotice(''); setNoticeUrl('') }, 8000)
+      setRegistrationComplete(tenant)
     }} onSignOut={signOut} />
   }
 
@@ -294,6 +311,23 @@ export default function AppShell() {
       <div className="workspace"><Workspace key={`${selectedTenant.id}-${page}`} page={page} tenantId={selectedTenant.id} role={tenantRoles[selectedTenant.id]} theme={theme} tenant={selectedTenant} onToast={toast} onNavigate={navigateTo} onTenantUpdated={updateTenant} /></div>
       <footer className="app-footer"><span>AMC Desk · {selectedTenant.name}</span><span>{userEmail}</span></footer>
     </main>
+    <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+      <button className={page === 'Dashboard' ? 'active' : ''} onClick={() => navigateTo('Dashboard')}>
+        <LayoutDashboard size={20} /><span>Home</span>
+      </button>
+      <button className={page === 'Services & Jobs' ? 'active' : ''} onClick={() => navigateTo('Services & Jobs')}>
+        <ClipboardList size={20} /><span>Jobs</span>
+      </button>
+      <button className={page === 'Customers 360' ? 'active' : ''} onClick={() => navigateTo('Customers 360')}>
+        <Users size={20} /><span>Customers</span>
+      </button>
+      <button className={page === 'WhatsApp Inbox' ? 'active' : ''} onClick={() => navigateTo('WhatsApp Inbox')}>
+        <MessageCircle size={20} /><span>Inbox</span>
+      </button>
+      <button onClick={() => setSidebarOpen(true)}>
+        <Menu size={20} /><span>More</span>
+      </button>
+    </nav>
     <HelpChat />
     {notice && <div className="toast">{notice}{noticeUrl && <> <a href={noticeUrl} target="_blank" rel="noreferrer">{noticeUrl.replace('https://', '')}</a></>}<button onClick={() => { setNotice(''); setNoticeUrl('') }} aria-label="Dismiss"><X size={14} /></button></div>}
   </div>
@@ -303,7 +337,7 @@ function SetupNotice() {
   return <div className="auth-screen"><div className="panel auth-card"><div className="brand-symbol"><Droplets size={18} /></div><h1>Connect Supabase</h1><p>Add your project URL and publishable anon key to <code>.env.local</code>, then restart the app.</p><pre>NEXT_PUBLIC_SUPABASE_URL=…{'\n'}NEXT_PUBLIC_SUPABASE_ANON_KEY=…</pre></div></div>
 }
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (email: string) => void }) {
+function AuthScreen({ authLinkError, onAuthenticated }: { authLinkError: string; onAuthenticated: (email: string) => void }) {
   const supabase = getSupabaseClient()
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
   const [email, setEmail] = useState('')
@@ -312,7 +346,38 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (email: string) => v
   const [adminName, setAdminName] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [confirmationEmail, setConfirmationEmail] = useState('')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!authLinkError) return
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+  }, [authLinkError])
+
+  async function resendConfirmation() {
+    const targetEmail = confirmationEmail || email.trim()
+    if (!supabase) return
+    if (!targetEmail) {
+      setError('Enter the email address used to register before requesting a new link.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: targetEmail,
+        options: { emailRedirectTo: `https://${platformDomain}` },
+      })
+      if (resendError) setError(resendError.message)
+      else setMessage('A new confirmation email was sent. Use the newest email link.')
+    } catch (resendError) {
+      setError(resendError instanceof Error ? resendError.message : 'Could not resend the confirmation email.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -322,18 +387,21 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (email: string) => v
     setMessage('')
     try {
       const result = mode === 'sign-in'
-        ? await supabase.auth.signInWithPassword({ email, password })
+        ? await supabase.auth.signInWithPassword({ email: email.trim(), password })
         : await supabase.auth.signUp({
-          email,
+          email: email.trim(),
           password,
-          options: { data: { business_name: business.trim(), admin_name: adminName.trim() } },
+          options: {
+            emailRedirectTo: `https://${platformDomain}`,
+            data: { business_name: business.trim(), admin_name: adminName.trim() },
+          },
         })
       if (result.error) {
         setError(result.error.message)
       } else if (result.data.session) {
-        onAuthenticated(result.data.session.user.email ?? email)
+        onAuthenticated(result.data.session.user.email ?? email.trim())
       } else {
-        setMessage('Check your email to confirm your account, then sign in.')
+        setConfirmationEmail(email.trim())
       }
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not contact Supabase. Check your connection and try again.')
@@ -341,6 +409,24 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (email: string) => v
       setBusy(false)
     }
   }
+
+  if (confirmationEmail) {
+    return <div className="auth-screen"><section className="panel auth-card">
+      <div className="brand-symbol"><Droplets size={18} /></div><div className="eyebrow">AMC DESK</div>
+      <h1>Check your email</h1>
+      <p>We sent a confirmation link to <strong>{confirmationEmail}</strong>. Open the newest email link to verify your account, then sign in.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {message && <p role="status">{message}</p>}
+      <button type="button" className="button primary full-button" onClick={() => void resendConfirmation()} disabled={busy}>{busy ? 'Sending…' : 'Resend confirmation email'}</button>
+      <button type="button" className="text-button auth-switch" onClick={() => { setConfirmationEmail(''); setMode('sign-in'); setError(''); setMessage('') }}>Back to login</button>
+    </section></div>
+  }
+
+  const authLinkMessage = authLinkError === 'otp_expired'
+    ? 'This email confirmation link has expired or was already used. Enter your registration email below to request a fresh link.'
+    : authLinkError
+      ? 'The email confirmation link could not be verified. Sign in if your account is already confirmed, or register again for a new link.'
+      : ''
 
   return <div className="auth-screen"><form className="panel auth-card" onSubmit={submit}>
     <div className="brand-symbol"><Droplets size={18} /></div><div className="eyebrow">AMC DESK</div>
@@ -352,7 +438,8 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (email: string) => v
     </>}
     <label className="field-label">EMAIL<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
     <label className="field-label">PASSWORD<input required type="password" minLength={8} autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-    {error && <p className="form-error" role="alert">{error}</p>}{message && <p role="status">{message}</p>}
+    {error && <p className="form-error" role="alert">{error}</p>}{(message || authLinkMessage) && <p role="status">{message || authLinkMessage}</p>}
+    {authLinkError === 'otp_expired' && !message && mode === 'sign-in' && <button type="button" className="text-button auth-switch" onClick={() => void resendConfirmation()} disabled={busy}>{busy ? 'Sending…' : 'Resend confirmation email'}</button>}
     <button className="button primary full-button" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-in' ? 'Sign in' : 'Register company'}</button>
     <button type="button" className="text-button auth-switch" onClick={() => { setMode(mode === 'sign-in' ? 'sign-up' : 'sign-in'); setError(''); setMessage('') }}>{mode === 'sign-in' ? 'Register Company' : 'Already registered? Sign in'}</button>
   </form></div>

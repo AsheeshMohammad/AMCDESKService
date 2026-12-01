@@ -13,7 +13,7 @@ AMC Desk is a multi-tenant service-operations app built with Next.js, Supabase A
    NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY
    ```
 
-4. In Supabase Authentication, configure the allowed sign-in methods, email confirmation, and redirect URLs for `https://amcdesk.com/**` and `https://*.amcdesk.com/**` (plus local development URLs).
+4. In Supabase Authentication, set the **Site URL** to `https://amcdesks.online` and configure the allowed sign-in methods and redirect URLs for `https://amcdesks.online/**` and `https://*.amcdesks.online/**` (plus local development URLs and any deployed preview host you use). Signup and confirmation-email resends redirect verification to `https://amcdesks.online`.
 5. Install and start the app:
 
    ```bash
@@ -21,7 +21,7 @@ AMC Desk is a multi-tenant service-operations app built with Next.js, Supabase A
    npm run dev
    ```
 
-From the sign-in screen choose **Register Company**, enter the company and admin details, then finish registration. The database creates a unique company slug and owner membership atomically. The company URL is `https://{slug}.amcdesk.com`; its Supabase session is shared between the platform and company subdomains using Secure, SameSite cookies. Add a wildcard DNS record and configure your hosting provider to route `*.amcdesk.com` to this same app deployment, with wildcard TLS enabled.
+From the sign-in screen choose **Register Company**, enter the company and admin details, then finish registration. The database creates a company slug and owner membership atomically. The slug is based on the company name (for example, `ROControl` becomes `rocontrol`); if that subdomain is taken, a number is appended. The registration-complete screen shows the workspace link, such as `https://rocontrol.amcdesks.online`. To make company links accessible, point both `amcdesks.online` and a wildcard `*.amcdesks.online` DNS record to this app deployment, and configure the hosting provider with the root domain and wildcard domain using TLS. Supabase sessions are shared between the platform and company subdomains using Secure, SameSite cookies.
 
 ## Backend included
 

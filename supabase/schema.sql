@@ -44,6 +44,7 @@ declare
   actor_id uuid := auth.uid();
   base_slug text;
   candidate_slug text;
+  slug_suffix integer := 1;
   created_tenant public.tenants;
 begin
   if actor_id is null then
@@ -62,7 +63,10 @@ begin
   end if;
 
   loop
-    candidate_slug := left(base_slug, 40) || '-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 12);
+    candidate_slug := left(base_slug, 40);
+    if slug_suffix > 1 then
+      candidate_slug := left(base_slug, 40 - length(slug_suffix::text) - 1) || '-' || slug_suffix::text;
+    end if;
     begin
       insert into public.tenants (name, owner_name, city, business_email, slug)
       values (
@@ -78,6 +82,7 @@ begin
       if not exists (select 1 from public.tenants where slug = candidate_slug) then
         raise;
       end if;
+      slug_suffix := slug_suffix + 1;
     end;
   end loop;
 
