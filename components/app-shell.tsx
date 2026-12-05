@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   Activity, BarChart3, CalendarDays, ChevronDown, ClipboardList, CreditCard, Droplets, Gauge, LayoutDashboard,
-  LogOut, Menu, MessageCircle, Moon, Package, Settings, ShieldCheck, ShoppingBag, Sun, Users, Wrench, X,
+  LogOut, Menu, MessageCircle, Moon, Package, Send, Settings, ShieldCheck, ShoppingBag, Sun, Users, Wrench, X,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import Workspace, { type ViewKey } from '@/components/workspace'
 import HelpChat from '@/components/help-chat'
 import { platformDomain, tenantWorkspaceUrl } from '@/lib/domain'
@@ -26,22 +27,18 @@ type Tenant = {
 }
 
 type MembershipRow = { role: string; tenant: Tenant }
-const navigation: { name: ViewKey; icon: typeof LayoutDashboard }[] = [
-  { name: 'Dashboard', icon: LayoutDashboard },
-  { name: 'WhatsApp Inbox', icon: MessageCircle },
-  { name: 'WhatsApp Automation', icon: Activity },
-  { name: 'SERVICE STATUS', icon: Gauge },
-  { name: 'Customers 360', icon: Users },
-  { name: 'Services & Jobs', icon: ClipboardList },
-  { name: 'Service Calendar', icon: CalendarDays },
-  { name: 'AMC Management', icon: ShieldCheck },
-  { name: 'Technicians', icon: Wrench },
-  { name: 'Inventory Spares', icon: Package },
-  { name: 'RO Sales & Catalog', icon: ShoppingBag },
-  { name: 'Invoices & Billing', icon: CreditCard },
-  { name: 'Business Reports', icon: BarChart3 },
-  { name: 'Business Settings', icon: Settings },
+type MenuItem = { view_key: ViewKey; label: string; icon_name: string; sort_order: number }
+type LoadedMenu = { tenantId: string; role: string; items: MenuItem[]; error: string }
+const emptyMenuItems: MenuItem[] = []
+const viewKeys: ViewKey[] = [
+  'Dashboard', 'WhatsApp Inbox', 'WhatsApp Automation', 'SERVICE STATUS', 'Customers 360', 'Services & Jobs',
+  'Service Calendar', 'AMC Management', 'Technicians', 'Inventory Spares', 'RO Sales & Catalog',
+  'Invoices & Billing', 'Business Reports', 'Business Settings', 'SMS Messages',
 ]
+const menuIcons: Record<string, LucideIcon> = {
+  Activity, BarChart3, CalendarDays, ClipboardList, CreditCard, Gauge, LayoutDashboard, MessageCircle, Package,
+  Send, Settings, ShieldCheck, ShoppingBag, Users, Wrench,
+}
 
 function isTenant(value: unknown): value is Tenant {
   if (typeof value !== 'object' || value === null) return false
@@ -63,7 +60,7 @@ const savedPageKey = 'amc-desk:last-page'
 const savedTenantKey = 'amc-desk:last-tenant'
 const savedThemeKey = 'amc-desk:theme'
 function isViewKey(value: string | null): value is ViewKey {
-  return navigation.some(({ name }) => name === value)
+  return value !== null && viewKeys.includes(value as ViewKey)
 }
 
 function currentPlatformTenantSlug() {
@@ -109,6 +106,7 @@ export default function AppShell() {
   const [tenants, setTenants] = useState<Tenant[]>([])
   const [tenantRoles, setTenantRoles] = useState<Record<string, string>>({})
   const [tenantId, setTenantId] = useState('')
+  const [loadedMenu, setLoadedMenu] = useState<LoadedMenu | null>(null)
   const [membershipRefresh, setMembershipRefresh] = useState(0)
   const [tenantLoading, setTenantLoading] = useState(true)
   const [tenantError, setTenantError] = useState('')
@@ -120,13 +118,22 @@ export default function AppShell() {
   const [notice, setNotice] = useState('')
   const [noticeUrl, setNoticeUrl] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>(initialTheme)
+  const selectedRole = tenantRoles[tenantId]
+  const menuMatchesWorkspace = loadedMenu?.tenantId === tenantId && loadedMenu.role === selectedRole
+  const menuItems = loadedMenu && menuMatchesWorkspace ? loadedMenu.items : emptyMenuItems
+  const menuError = menuMatchesWorkspace ? loadedMenu.error : ''
+  const menuLoading = Boolean(supabase && tenantId && selectedRole && !menuMatchesWorkspace)
+  const activePage = !menuLoading && !menuError && menuItems.length > 0 && !menuItems.some(({ view_key }) => view_key === page)
+    ? menuItems.find(({ view_key }) => view_key === 'Dashboard')?.view_key ?? menuItems[0].view_key
+    : page
   const updateTenant = useCallback((updatedTenant: Tenant) => {
     setTenants((current) => current.map((tenant) => tenant.id === updatedTenant.id ? updatedTenant : tenant))
   }, [])
   const navigateTo = useCallback((nextPage: ViewKey) => {
+    if (!menuItems.some(({ view_key }) => view_key === nextPage)) return
     setPage(nextPage)
     window.sessionStorage.setItem(savedPageKey, nextPage)
-  }, [])
+  }, [menuItems])
   const selectTenant = useCallback((nextTenantId: string) => {
     setTenantId(nextTenantId)
     window.sessionStorage.setItem(savedTenantKey, nextTenantId)
@@ -209,6 +216,38 @@ export default function AppShell() {
   }, [membershipRefresh, platformTenantSlug, selectTenant, supabase, userEmail])
 
   const selectedTenant = tenants.find((tenant) => tenant.id === tenantId)
+
+  useEffect(() => {
+    if (!supabase || !tenantId || !selectedRole) return
+    let active = true
+    void Promise.resolve(supabase
+      .from('workspace_menu_items')
+      .select('view_key, label, icon_name, sort_order')
+      .eq('tenant_id', tenantId)
+      .eq('is_enabled', true)
+      .contains('visible_roles', [selectedRole])
+      .order('sort_order'))
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) {
+          setLoadedMenu({ tenantId, role: selectedRole, items: [], error: error.message })
+          return
+        }
+        const validItems = (data ?? []).filter((item): item is MenuItem =>
+          isViewKey(item.view_key) && typeof item.label === 'string'
+          && typeof item.icon_name === 'string' && typeof item.sort_order === 'number')
+        setLoadedMenu({ tenantId, role: selectedRole, items: validItems, error: '' })
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadedMenu({
+          tenantId,
+          role: selectedRole,
+          items: [],
+          error: error instanceof Error ? error.message : 'Could not load workspace navigation.',
+        })
+      })
+    return () => { active = false }
+  }, [selectedRole, supabase, tenantId])
 
   async function signOut() {
     if (!supabase) return
@@ -297,7 +336,16 @@ export default function AppShell() {
           {tenants.map((tenant) => <option value={tenant.id} key={tenant.id}>{tenant.name}</option>)}
         </select>
       </label>
-      <nav className="sidebar-nav">{navigation.map(({ name, icon: Icon }) => <button key={name} className={`nav-item ${page === name ? 'active' : ''}`} onClick={() => { navigateTo(name); setSidebarOpen(false) }}><Icon size={17} /><span>{name}</span></button>)}</nav>
+      <nav className="sidebar-nav" aria-label="Workspace navigation">
+        {menuLoading && <div className="empty-state">Loading menu…</div>}
+        {menuError && <div className="data-error" role="alert">Menu unavailable: {menuError}</div>}
+        {menuItems.map(({ view_key, label, icon_name: iconName }) => {
+          const Icon = menuIcons[iconName] ?? LayoutDashboard
+          return <button key={view_key} className={`nav-item ${activePage === view_key ? 'active' : ''}`} onClick={() => { navigateTo(view_key); setSidebarOpen(false) }}>
+            <Icon size={17} /><span>{label}</span>
+          </button>
+        })}
+      </nav>
       <div className="sidebar-bottom">
         <div className="sidebar-footer"><span>{userEmail}</span></div>
         <button className="logout-sidebar" onClick={signOut}><LogOut size={16} /> Sign out</button>
@@ -305,25 +353,29 @@ export default function AppShell() {
     </aside>
     <main className="main-shell">
       <header className="topbar">
-        <div className="topbar-left"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button><span className="topbar-brand"><Droplets size={17} /><strong>AMC Desk</strong></span><div className="breadcrumb"><span>{selectedTenant.name}</span><strong>{page}</strong></div></div>
+        <div className="topbar-left"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button><span className="topbar-brand"><Droplets size={17} /><strong>AMC Desk</strong></span><div className="breadcrumb"><span>{selectedTenant.name}</span><strong>{activePage}</strong></div></div>
         <div className="topbar-tools"><button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>{theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}<span>{theme === 'light' ? 'Dark mode' : 'Light mode'}</span></button><span className="sync-pill" title="Supabase connected"><i className="online-dot" /><span>Supabase connected</span></span><button className="button header-book" onClick={() => navigateTo('Services & Jobs')}><CalendarDays size={14} /> Services</button><button className="button primary header-add" onClick={() => navigateTo('Customers 360')}><Users size={15} /> Customers</button><button className="header-logout" onClick={signOut} aria-label="Sign out"><LogOut size={16} /></button></div>
       </header>
-      <div className="workspace"><Workspace key={`${selectedTenant.id}-${page}`} page={page} tenantId={selectedTenant.id} role={tenantRoles[selectedTenant.id]} theme={theme} tenant={selectedTenant} onToast={toast} onNavigate={navigateTo} onTenantUpdated={updateTenant} /></div>
+      <div className="workspace">
+        {menuLoading
+          ? <div className="panel empty-state">Loading workspace menu…</div>
+          : menuError
+            ? <div className="data-error" role="alert">Workspace menu could not be loaded: {menuError}</div>
+            : menuItems.length === 0
+              ? <div className="panel empty-state">No navigation items are enabled for your role.</div>
+              : menuItems.some(({ view_key }) => view_key === activePage)
+                ? <Workspace key={`${selectedTenant.id}-${activePage}`} page={activePage} tenantId={selectedTenant.id} role={tenantRoles[selectedTenant.id]} theme={theme} tenant={selectedTenant} onToast={toast} onNavigate={navigateTo} onTenantUpdated={updateTenant} />
+                : <div className="panel empty-state">Loading an available workspace page…</div>}
+      </div>
       <footer className="app-footer"><span>AMC Desk · {selectedTenant.name}</span><span>{userEmail}</span></footer>
     </main>
     <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
-      <button className={page === 'Dashboard' ? 'active' : ''} onClick={() => navigateTo('Dashboard')}>
-        <LayoutDashboard size={20} /><span>Home</span>
-      </button>
-      <button className={page === 'Services & Jobs' ? 'active' : ''} onClick={() => navigateTo('Services & Jobs')}>
-        <ClipboardList size={20} /><span>Jobs</span>
-      </button>
-      <button className={page === 'Customers 360' ? 'active' : ''} onClick={() => navigateTo('Customers 360')}>
-        <Users size={20} /><span>Customers</span>
-      </button>
-      <button className={page === 'WhatsApp Inbox' ? 'active' : ''} onClick={() => navigateTo('WhatsApp Inbox')}>
-        <MessageCircle size={20} /><span>Inbox</span>
-      </button>
+      {menuItems.slice(0, 4).map(({ view_key, label, icon_name: iconName }) => {
+        const Icon = menuIcons[iconName] ?? LayoutDashboard
+        return <button key={view_key} className={activePage === view_key ? 'active' : ''} onClick={() => navigateTo(view_key)}>
+          <Icon size={20} /><span>{label}</span>
+        </button>
+      })}
       <button onClick={() => setSidebarOpen(true)}>
         <Menu size={20} /><span>More</span>
       </button>
@@ -415,7 +467,7 @@ function AuthScreen({ authLinkError, onAuthenticated }: { authLinkError: string;
       <div className="brand-symbol"><Droplets size={18} /></div><div className="eyebrow">AMC DESK</div>
       <h1>Check your email</h1>
       <p>We sent a confirmation link to <strong>{confirmationEmail}</strong>. Open the newest email link to verify your account, then sign in.</p>
-      <p>If it doesn't arrive, check spam and configure SMTP under Supabase Authentication settings. You can resend the confirmation below.</p>
+      <p>If it does not arrive, check spam and configure SMTP under Supabase Authentication settings. You can resend the confirmation below.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
       <button type="button" className="button primary full-button" onClick={() => void resendConfirmation()} disabled={busy}>{busy ? 'Sending…' : 'Resend confirmation email'}</button>

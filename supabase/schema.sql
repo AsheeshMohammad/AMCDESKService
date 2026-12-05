@@ -89,6 +89,8 @@ begin
   insert into public.tenant_memberships (tenant_id, user_id, role)
   values (created_tenant.id, actor_id, 'owner');
 
+  perform public.seed_workspace_menu_items(created_tenant.id);
+
   return created_tenant;
 end;
 $$;
@@ -112,7 +114,9 @@ create table if not exists public.customers (
 
 alter table public.customers
   add column if not exists whatsapp_phone_e164 text,
-  add column if not exists whatsapp_opt_in boolean not null default false;
+  add column if not exists whatsapp_opt_in boolean not null default false,
+  add column if not exists sms_opt_in boolean not null default false,
+  add column if not exists sms_opt_in_at timestamptz;
 
 update public.customers as customer
 set whatsapp_phone_e164 = case
@@ -279,6 +283,77 @@ create table if not exists public.notification_rules (
   unique (tenant_id, name)
 );
 
+create table if not exists public.sms_messages (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  customer_id uuid not null,
+  notification_rule_id uuid,
+  direction text not null default 'outbound' check (direction = 'outbound'),
+  body text not null,
+  delivery_status text not null default 'queued' check (delivery_status in ('queued', 'sent', 'failed')),
+  provider_message_id text,
+  automation_key text,
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz,
+  unique (tenant_id, automation_key),
+  unique (tenant_id, provider_message_id)
+);
+
+create table if not exists public.workspace_menu_items (
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  view_key text not null check (view_key in (
+    'Dashboard', 'WhatsApp Inbox', 'WhatsApp Automation', 'SERVICE STATUS', 'Customers 360',
+    'Services & Jobs', 'Service Calendar', 'AMC Management', 'Technicians', 'Inventory Spares',
+    'RO Sales & Catalog', 'Invoices & Billing', 'Business Reports', 'Business Settings', 'SMS Messages'
+  )),
+  label text not null,
+  icon_name text not null,
+  sort_order smallint not null,
+  is_enabled boolean not null default true,
+  visible_roles text[] not null default array['owner', 'admin', 'manager'],
+  primary key (tenant_id, view_key),
+  check (cardinality(visible_roles) > 0),
+  check (visible_roles <@ array['owner', 'admin', 'manager', 'technician', 'accountant']::text[])
+);
+
+create or replace function public.seed_workspace_menu_items(p_tenant_id uuid)
+returns void
+language sql
+security definer
+set search_path = pg_catalog, public
+as $$
+  insert into public.workspace_menu_items (tenant_id, view_key, label, icon_name, sort_order, visible_roles)
+  values
+    (p_tenant_id, 'Dashboard', 'Dashboard', 'LayoutDashboard', 0, array['owner','admin','manager','technician','accountant']),
+    (p_tenant_id, 'Services & Jobs', 'Services & Jobs', 'ClipboardList', 10, array['owner','admin','manager','technician']),
+    (p_tenant_id, 'Customers 360', 'Customers 360', 'Users', 20, array['owner','admin','manager']),
+    (p_tenant_id, 'WhatsApp Inbox', 'WhatsApp Inbox', 'MessageCircle', 30, array['owner','admin','manager']),
+    (p_tenant_id, 'SMS Messages', 'SMS Messages', 'Send', 35, array['owner','admin','manager']),
+    (p_tenant_id, 'WhatsApp Automation', 'Notification Automation', 'Activity', 40, array['owner','admin','manager']),
+    (p_tenant_id, 'SERVICE STATUS', 'Service Status', 'Gauge', 50, array['owner','admin','manager','technician']),
+    (p_tenant_id, 'Service Calendar', 'Service Calendar', 'CalendarDays', 60, array['owner','admin','manager','technician']),
+    (p_tenant_id, 'AMC Management', 'AMC Management', 'ShieldCheck', 70, array['owner','admin','manager']),
+    (p_tenant_id, 'Technicians', 'Technicians', 'Wrench', 80, array['owner','admin','manager']),
+    (p_tenant_id, 'Inventory Spares', 'Inventory Spares', 'Package', 90, array['owner','admin','manager']),
+    (p_tenant_id, 'RO Sales & Catalog', 'RO Sales & Catalog', 'ShoppingBag', 100, array['owner','admin','manager']),
+    (p_tenant_id, 'Invoices & Billing', 'Invoices & Billing', 'CreditCard', 110, array['owner','admin','manager','accountant']),
+    (p_tenant_id, 'Business Reports', 'Business Reports', 'BarChart3', 120, array['owner','admin','manager','accountant']),
+    (p_tenant_id, 'Business Settings', 'Business Settings', 'Settings', 130, array['owner','admin','manager'])
+  on conflict (tenant_id, view_key) do nothing;
+$$;
+revoke all on function public.seed_workspace_menu_items(uuid) from public, anon, authenticated;
+
+do $$
+declare
+  tenant_row record;
+begin
+  for tenant_row in select id from public.tenants loop
+    perform public.seed_workspace_menu_items(tenant_row.id);
+  end loop;
+end
+$$;
+
 create table if not exists public.service_readings (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references public.tenants(id) on delete cascade,
@@ -297,6 +372,18 @@ create unique index if not exists purifier_units_tenant_id_id_uq on public.purif
 create unique index if not exists technicians_tenant_id_id_uq on public.technicians (tenant_id, id);
 create unique index if not exists service_jobs_tenant_id_id_uq on public.service_jobs (tenant_id, id);
 create unique index if not exists inventory_spares_tenant_id_id_uq on public.inventory_spares (tenant_id, id);
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'sms_messages_customer_tenant_fk') then
+    alter table public.sms_messages
+      add constraint sms_messages_customer_tenant_fk
+      foreign key (tenant_id, customer_id)
+      references public.customers (tenant_id, id)
+      on delete cascade;
+  end if;
+end
+$$;
 
 do $$
 begin
@@ -418,7 +505,7 @@ declare
   table_names text[] := array[
     'customers', 'purifier_units', 'technicians', 'service_jobs', 'amc_contracts',
     'inventory_spares', 'inventory_transactions', 'ro_catalog', 'invoices',
-    'whatsapp_messages', 'notification_rules', 'service_readings'
+    'whatsapp_messages', 'notification_rules', 'service_readings', 'sms_messages'
   ];
 begin
   foreach table_name in array table_names loop
@@ -523,6 +610,35 @@ begin
 end
 $$;
 
+alter table public.workspace_menu_items enable row level security;
+drop policy if exists workspace_menu_read on public.workspace_menu_items;
+create policy workspace_menu_read on public.workspace_menu_items
+  for select to authenticated
+  using (exists (
+    select 1 from public.tenant_memberships m
+    where m.tenant_id = workspace_menu_items.tenant_id
+      and m.user_id = auth.uid()
+      and m.role = any(workspace_menu_items.visible_roles)
+  ));
+drop policy if exists workspace_menu_manage on public.workspace_menu_items;
+create policy workspace_menu_manage on public.workspace_menu_items
+  for all to authenticated
+  using (exists (
+    select 1 from public.tenant_memberships m
+    where m.tenant_id = workspace_menu_items.tenant_id
+      and m.user_id = auth.uid()
+      and m.role in ('owner', 'admin')
+  ))
+  with check (exists (
+    select 1 from public.tenant_memberships m
+    where m.tenant_id = workspace_menu_items.tenant_id
+      and m.user_id = auth.uid()
+      and m.role in ('owner', 'admin')
+  ));
+grant select, insert, update, delete on public.workspace_menu_items to authenticated;
+
+grant select, insert, update, delete on public.sms_messages to authenticated;
+
 revoke insert on public.tenants, public.tenant_memberships from anon, authenticated;
 revoke all on function public.create_tenant(text, text, text) from public, anon;
 grant execute on function public.create_tenant(text, text, text) to authenticated;
@@ -600,7 +716,11 @@ begin
 
   row_record_id := coalesce(
     logged_row ->> 'id',
-    concat_ws(':', logged_row ->> 'tenant_id', logged_row ->> 'user_id')
+    case
+      when logged_row ? 'user_id' then concat_ws(':', logged_row ->> 'tenant_id', logged_row ->> 'user_id')
+      when logged_row ? 'view_key' then concat_ws(':', logged_row ->> 'tenant_id', logged_row ->> 'view_key')
+      else logged_row ->> 'tenant_id'
+    end
   );
 
   insert into audit.row_change_log (
@@ -665,7 +785,9 @@ begin
     'invoices',
     'whatsapp_messages',
     'notification_rules',
-    'service_readings'
+    'service_readings',
+    'sms_messages',
+    'workspace_menu_items'
   ]
   loop
     execute format('drop trigger if exists audit_row_change on public.%I', table_name);

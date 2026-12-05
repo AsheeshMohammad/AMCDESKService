@@ -34,6 +34,27 @@ limit 100;
 
 From the sign-in screen choose **Register Company**, enter the company and admin details, then finish registration. The database creates a company slug and owner membership atomically. The slug is based on the company name (for example, `ROControl` becomes `rocontrol`); if that subdomain is taken, a number is appended. The registration-complete screen shows the workspace link, such as `https://rocontrol.amcdesks.online`. To make company links accessible, point both `amcdesks.online` and a wildcard `*.amcdesks.online` DNS record to this app deployment, and configure the hosting provider with the root domain and wildcard domain using TLS. Supabase sessions are shared between the platform and company subdomains using Secure, SameSite cookies.
 
+## Backend-managed menus
+
+The sidebar and mobile navigation load enabled menu entries from `public.workspace_menu_items`, filtered by the signed-in member's role using row-level security. The schema seeds defaults for existing workspaces and for newly registered companies. Workspace owners and admins can update `label`, `sort_order`, `is_enabled`, and `visible_roles` for their workspace in the Supabase SQL Editor.
+
+## SMS and notification automation
+
+SMS delivery uses MSG91 Flow API from server routes. Configure an approved MSG91 Flow/DLT template that accepts the message text as `VAR1`, then set these server-only environment variables:
+
+```dotenv
+MSG91_AUTH_KEY=your_msg91_auth_key
+MSG91_SMS_FLOW_ID=your_approved_flow_id
+SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
+CRON_SECRET=your_random_cron_secret
+```
+
+Never expose or commit these values. `MSG91_SMS_FLOW_ID` is the fallback flow for manual messages; an SMS automation rule can override it with its own flow ID. The server currently sends to Indian mobile numbers only.
+
+In Customers, record SMS consent only after a customer explicitly agrees. The SMS Messages page sends one-to-one SMS to opted-in customers. Notification Automation rules support SMS for service job booking, job status change, invoice creation, and AMC expiry reminders. Templates can use `{customer_name}`, `{job_number}`, `{service_type}`, `{status}`, `{invoice_number}`, `{amount}`, `{expiry_date}`, and `{scheduled_date}`. AMC reminder rules use `days_before` (default 7, maximum 90); the Vercel cron runs daily at 03:00 UTC and requires `CRON_SECRET` plus `SUPABASE_SERVICE_ROLE_KEY`. Set the MSG91 flow ID on each rule if it differs from the manual-send flow. MSG91 must have the corresponding approved DLT template and variable mapping configured before sending.
+
+After updating an existing Supabase project, rerun [`supabase/schema.sql`](./supabase/schema.sql) to add menu rows, SMS consent/message tables, row-level security, and audit triggers. Deploy the app with the server environment variables above to enable sending and scheduled AMC reminders.
+
 ## Backend included
 
 - Tenant and membership tables; membership-based row-level security on operational data. Every customer, technician, and operational data query is filtered by `tenant_id` and independently protected by database RLS.

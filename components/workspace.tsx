@@ -13,7 +13,7 @@ import { toWhatsAppE164 } from '@/lib/whatsapp'
 export type ViewKey =
   | 'Dashboard' | 'WhatsApp Inbox' | 'WhatsApp Automation' | 'SERVICE STATUS' | 'Customers 360'
   | 'Services & Jobs' | 'Service Calendar' | 'AMC Management' | 'Technicians' | 'Inventory Spares'
-  | 'RO Sales & Catalog' | 'Invoices & Billing' | 'Business Reports' | 'Business Settings'
+  | 'RO Sales & Catalog' | 'Invoices & Billing' | 'Business Reports' | 'Business Settings' | 'SMS Messages'
 
 type Props = {
   page: ViewKey
@@ -60,7 +60,7 @@ type TenantProfile = {
 
 const pageConfig: Record<ViewKey, { table: string; title: string; description: string; columns: string[] }> = {
   Dashboard: { table: '', title: 'Dashboard', description: 'Live operational summary for this workspace.', columns: [] },
-  'Customers 360': { table: 'customers', title: 'Customers', description: 'Customer records belonging to this workspace.', columns: ['customer_code', 'full_name', 'phone', 'email', 'area', 'city', 'whatsapp_opt_in'] },
+  'Customers 360': { table: 'customers', title: 'Customers', description: 'Customer records belonging to this workspace.', columns: ['customer_code', 'full_name', 'phone', 'email', 'area', 'city', 'whatsapp_opt_in', 'sms_opt_in'] },
   'Services & Jobs': { table: 'service_jobs', title: 'Services & Jobs', description: 'Scheduled and completed service work.', columns: ['job_number', 'customer', 'service_type', 'technician', 'scheduled_at', 'status'] },
   'SERVICE STATUS': { table: 'service_jobs', title: 'Service status', description: 'Current field-service jobs and their status.', columns: ['job_number', 'customer', 'service_type', 'technician', 'scheduled_at', 'status'] },
   'Service Calendar': { table: 'service_jobs', title: 'Service calendar', description: 'Upcoming scheduled visits.', columns: ['job_number', 'customer', 'service_type', 'technician', 'scheduled_at', 'status'] },
@@ -70,7 +70,8 @@ const pageConfig: Record<ViewKey, { table: string; title: string; description: s
   'Invoices & Billing': { table: 'invoices', title: 'Invoices & billing', description: 'Customer invoices and payment status.', columns: ['invoice_number', 'customer', 'description', 'total', 'status', 'issued_at'] },
   'RO Sales & Catalog': { table: 'ro_catalog', title: 'RO sales & catalog', description: 'Products and live stock quantities.', columns: ['name', 'category', 'mrp', 'dealer_price', 'stock_quantity'] },
   'WhatsApp Inbox': { table: 'whatsapp_messages', title: 'WhatsApp inbox', description: 'Messages received and sent through configured integrations.', columns: ['customer', 'direction', 'body', 'delivery_status', 'sent_at'] },
-  'WhatsApp Automation': { table: 'notification_rules', title: 'WhatsApp automation', description: 'Workspace notification rules and their current settings.', columns: ['name', 'channel', 'trigger_type', 'is_enabled', 'updated_at'] },
+  'WhatsApp Automation': { table: 'notification_rules', title: 'Notification automation', description: 'Workspace notification rules and their current settings.', columns: ['name', 'channel', 'trigger_type', 'is_enabled', 'updated_at'] },
+  'SMS Messages': { table: 'sms_messages', title: 'SMS messages', description: 'SMS sent to customers who have explicitly opted in.', columns: ['customer', 'body', 'delivery_status', 'sent_at'] },
   'Business Reports': { table: '', title: 'Business reports', description: 'Live totals calculated from this workspace’s records.', columns: [] },
   'Business Settings': { table: '', title: 'Business settings', description: 'Workspace details stored in Supabase.', columns: [] },
 }
@@ -82,6 +83,7 @@ const relationSelects: Partial<Record<ViewKey, string>> = {
   'AMC Management': '*, customer:customers!amc_contracts_customer_tenant_fk(full_name)',
   'Invoices & Billing': '*, customer:customers!invoices_customer_tenant_fk(full_name)',
   'WhatsApp Inbox': '*, customer:customers!whatsapp_messages_customer_tenant_fk(full_name)',
+  'SMS Messages': '*, customer:customers!sms_messages_customer_tenant_fk(full_name)',
 }
 
 function valueFor(row: Row, column: string) {
@@ -96,6 +98,7 @@ function valueFor(row: Row, column: string) {
   if (column === 'amount' || column === 'total' || column === 'mrp' || column === 'dealer_price' || column === 'unit_cost') return money(String(value))
   if (column === 'is_active' || column === 'is_enabled') return value ? 'Active' : 'Inactive'
   if (column === 'whatsapp_opt_in') return value ? 'Opted in' : 'Not opted in'
+  if (column === 'sms_opt_in') return value ? 'Opted in' : 'Not opted in'
   if (column.endsWith('_at') && typeof value === 'string') return new Date(value).toLocaleString()
   return String(value)
 }
@@ -191,11 +194,36 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
   const [showJobForm, setShowJobForm] = useState(false)
   const [showWhatsAppForm, setShowWhatsAppForm] = useState(false)
   const [whatsAppError, setWhatsAppError] = useState('')
+  const [showSmsForm, setShowSmsForm] = useState(false)
+  const [smsError, setSmsError] = useState('')
   const [createRecordPage, setCreateRecordPage] = useState<ViewKey | null>(null)
   const [saving, setSaving] = useState(false)
   const pageSize = 50
   const canManage = role === 'owner' || role === 'admin' || role === 'manager'
   const canUpdateJobs = canManage || role === 'technician'
+
+  async function notifySmsAutomation(eventType: 'job_created' | 'job_status' | 'invoice_created', recordId: string) {
+    if (!supabase) return 'Supabase is not configured.'
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+    if (sessionError) return sessionError.message
+    const accessToken = sessionData.session?.access_token
+    if (!accessToken) return 'Your session expired before the SMS automation could run.'
+    try {
+      const response = await fetch('/api/sms/automation', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenantId, eventType, recordId }),
+      })
+      const result = await response.json() as { error?: unknown; warnings?: unknown }
+      if (!response.ok) return typeof result.error === 'string' ? result.error : 'SMS automation could not be completed.'
+      if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+        return result.warnings.filter((warning): warning is string => typeof warning === 'string').join('; ')
+      }
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'SMS automation request failed.'
+    }
+  }
 
   const loadData = useCallback(async (force = false) => {
     if (!supabase) return
@@ -301,6 +329,7 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
         ro_catalog: 'name',
         invoices: 'issued_at',
         whatsapp_messages: 'sent_at',
+        sms_messages: 'created_at',
       }
       const ascending = ['customers', 'technicians', 'inventory_spares', 'ro_catalog'].includes(config.table)
       let request = supabase
@@ -332,13 +361,13 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
   }, [loadData])
 
   useEffect(() => {
-    const needsCustomerOptions = showJobForm || showWhatsAppForm || createRecordPage === 'AMC Management' || createRecordPage === 'Invoices & Billing'
+    const needsCustomerOptions = showJobForm || showWhatsAppForm || showSmsForm || createRecordPage === 'AMC Management' || createRecordPage === 'Invoices & Billing'
     if (!supabase || !needsCustomerOptions) return
     let active = true
     const safeSearch = bookingCustomerSearch.trim().replace(/[,%()]/g, ' ')
     let customersQuery = supabase
       .from('customers')
-      .select('id, full_name, phone, whatsapp_opt_in')
+      .select('id, full_name, phone, whatsapp_opt_in, sms_opt_in')
       .eq('tenant_id', tenantId)
       .order('full_name')
       .limit(50)
@@ -358,7 +387,7 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
     })
 
     return () => { active = false }
-  }, [bookingCustomerSearch, createRecordPage, showJobForm, showWhatsAppForm, supabase, tenantId])
+  }, [bookingCustomerSearch, createRecordPage, showJobForm, showSmsForm, showWhatsAppForm, supabase, tenantId])
 
   async function addRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -401,15 +430,33 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
         }
         break
       }
-      case 'WhatsApp Automation':
-        record = { name: text('name'), channel: text('channel'), trigger_type: text('trigger_type'), is_enabled: form.get('is_enabled') === 'on', message_template: text('message_template') || null }
+      case 'WhatsApp Automation': {
+        const channel = text('channel')
+        record = {
+          name: text('name'),
+          channel,
+          trigger_type: text('trigger_type'),
+          is_enabled: form.get('is_enabled') === 'on',
+          message_template: text('message_template') || null,
+          settings: channel === 'sms'
+            ? {
+              msg91_flow_id: text('msg91_flow_id') || null,
+              days_before: Number(text('days_before') || '7'),
+            }
+            : {},
+        }
         break
+      }
       default:
         return
     }
 
     setSaving(true)
-    const { error: resultError } = await supabase.from(config.table).insert({ tenant_id: tenantId, ...record })
+    const { data: createdRecord, error: resultError } = await supabase
+      .from(config.table)
+      .insert({ tenant_id: tenantId, ...record })
+      .select('id')
+      .single()
     setSaving(false)
     if (resultError) {
       setError(resultError.message)
@@ -419,6 +466,10 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
     setBookingCustomerSearch('')
     onToast(`${pageConfig[createRecordPage].title} record created`)
     invalidateWorkspaceSnapshots(tenantId)
+    if (createRecordPage === 'Invoices & Billing' && createdRecord) {
+      const warning = await notifySmsAutomation('invoice_created', createdRecord.id)
+      if (warning) onToast(`Invoice saved, but SMS automation failed: ${warning}`)
+    }
     await loadData(true)
   }
 
@@ -439,6 +490,8 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
       city: String(form.get('city') ?? '').trim() || null,
       address: String(form.get('address') ?? '').trim() || null,
       whatsapp_opt_in: form.get('whatsapp_opt_in') === 'on',
+      sms_opt_in: form.get('sms_opt_in') === 'on',
+      sms_opt_in_at: form.get('sms_opt_in') === 'on' ? new Date().toISOString() : null,
     })
     if (resultError) {
       setError(resultError.message)
@@ -467,12 +520,75 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
     await loadData()
   }
 
+  async function updateCustomerSmsOptIn(id: string, optedIn: boolean) {
+    if (!supabase || !canManage) return
+    setSaving(true)
+    const { error: resultError } = await supabase
+      .from('customers')
+      .update({
+        sms_opt_in: optedIn,
+        sms_opt_in_at: optedIn ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('tenant_id', tenantId)
+      .eq('id', id)
+    setSaving(false)
+    if (resultError) {
+      setError(resultError.message)
+      return
+    }
+    onToast(optedIn ? 'SMS opt-in recorded' : 'SMS opt-in removed')
+    await loadData()
+  }
+
+  async function sendSmsMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!supabase) return
+    const form = new FormData(event.currentTarget)
+    const customerId = String(form.get('customer_id') ?? '')
+    const message = String(form.get('message') ?? '').trim()
+    if (!customerId || !message) {
+      setSmsError('Select an opted-in customer and enter a message.')
+      return
+    }
+    setSaving(true)
+    setSmsError('')
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+      if (sessionError || !sessionData.session) {
+        setSmsError(sessionError?.message ?? 'Your session expired. Sign in again.')
+        return
+      }
+      const response = await fetch('/api/sms/messages', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ tenantId, customerId, message }),
+      })
+      const result = await response.json() as { error?: unknown; warning?: unknown }
+      if (!response.ok) {
+        setSmsError(typeof result.error === 'string' ? result.error : 'SMS could not be sent.')
+        return
+      }
+      setShowSmsForm(false)
+      setBookingCustomerSearch('')
+      onToast(typeof result.warning === 'string' ? result.warning : 'SMS accepted by MSG91')
+      await loadData(true)
+    } catch (sendError) {
+      setSmsError(sendError instanceof Error ? sendError.message : 'SMS request failed.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function bookJob(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!supabase) return
     const form = new FormData(event.currentTarget)
     const scheduledAt = new Date(String(form.get('scheduled_at') ?? '')).toISOString()
-    const { error: resultError } = await supabase.from('service_jobs').insert({
+    const { data: createdJob, error: resultError } = await supabase.from('service_jobs').insert({
       tenant_id: tenantId,
       customer_id: String(form.get('customer_id') ?? ''),
       job_number: `JOB-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
@@ -480,27 +596,31 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
       scheduled_at: scheduledAt,
       technician_id: String(form.get('technician_id') ?? '') || null,
       notes: String(form.get('notes') ?? '').trim() || null,
-    })
+    }).select('id').single()
     if (resultError) {
       setError(resultError.message)
       return
     }
     setShowJobForm(false)
-    onToast('Service job scheduled')
+    const warning = createdJob ? await notifySmsAutomation('job_created', createdJob.id) : null
+    onToast(warning ? `Service job scheduled, but SMS automation failed: ${warning}` : 'Service job scheduled')
     invalidateWorkspaceSnapshots(tenantId)
     await loadData(true)
   }
 
   async function updateJobStatus(id: string, status: string) {
     if (!supabase) return
-    const { error: resultError } = await supabase
+    const { data: updatedJob, error: resultError } = await supabase
       .from('service_jobs')
       .update({ status, updated_at: new Date().toISOString() })
       .eq('tenant_id', tenantId)
       .eq('id', id)
+      .select('id')
+      .single()
     if (resultError) setError(resultError.message)
     else {
-      onToast('Job status updated')
+      const warning = await notifySmsAutomation('job_status', updatedJob.id)
+      onToast(warning ? `Job status updated, but SMS automation failed: ${warning}` : 'Job status updated')
       invalidateWorkspaceSnapshots(tenantId)
       await loadData(true)
     }
@@ -549,6 +669,7 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
           <button className="button primary" onClick={() => setShowJobForm(true)}><CalendarDays size={15} /> Book service</button>
         </>}
         {page === 'WhatsApp Inbox' && canManage && <button className="button primary" onClick={() => { setWhatsAppError(''); setShowWhatsAppForm(true) }}><MessageCircle size={15} /> Send WhatsApp</button>}
+        {page === 'SMS Messages' && canManage && <button className="button primary" onClick={() => { setSmsError(''); setShowSmsForm(true) }}><MessageCircle size={15} /> Send SMS</button>}
         {['Services & Jobs', 'SERVICE STATUS', 'Service Calendar'].includes(page) && canManage && <button className="button primary" onClick={() => setShowJobForm(true)}><CalendarDays size={15} /> Book service</button>}
         {['AMC Management', 'Technicians', 'Inventory Spares', 'RO Sales & Catalog', 'WhatsApp Automation'].includes(page) && canManage && <button className="button primary" onClick={() => setCreateRecordPage(page)}><Plus size={15} /> Add record</button>}
         {page === 'Invoices & Billing' && (canManage || role === 'accountant') && <button className="button primary" onClick={() => setCreateRecordPage(page)}><Plus size={15} /> Create invoice</button>}
@@ -568,7 +689,13 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
       </div>
       {error && <div className="data-error" role="alert">{error}</div>}
       {loading ? <div className="empty-state">Loading workspace data…</div> : rows.length === 0 ? <div className="empty-state">No {config.title.toLowerCase()} found. Records you add will appear here.</div> : <div className="table-scroll"><table><thead><tr>{config.columns.map((column) => <th key={column}>{column.replaceAll('_', ' ')}</th>)}{['Services & Jobs', 'SERVICE STATUS', 'Service Calendar'].includes(page) && <th>Update status</th>}</tr></thead><tbody>
-        {rows.map((row) => <tr key={String(row.id)}>{config.columns.map((column) => <td key={column}>{column === 'whatsapp_opt_in' && canManage ? <button type="button" className={`consent-toggle ${row.whatsapp_opt_in === true ? 'enabled' : ''}`} title="Only mark this if the customer explicitly agreed to receive WhatsApp messages." disabled={saving} onClick={() => void updateCustomerWhatsAppOptIn(String(row.id), row.whatsapp_opt_in !== true)}>{valueFor(row, column)}</button> : valueFor(row, column)}</td>)}{['Services & Jobs', 'SERVICE STATUS', 'Service Calendar'].includes(page) && <td>{canUpdateJobs ? <select value={String(row.status)} onChange={(event) => void updateJobStatus(String(row.id), event.target.value)}><option>Scheduled</option><option>Technician En Route</option><option>In Progress</option><option>Completed</option><option>Cancelled</option></select> : valueFor(row, 'status')}</td>}</tr>)}
+        {rows.map((row) => <tr key={String(row.id)}>{config.columns.map((column) => <td key={column}>
+          {column === 'whatsapp_opt_in' && page === 'Customers 360' && canManage
+            ? <button type="button" className={`consent-toggle ${row.whatsapp_opt_in === true ? 'enabled' : ''}`} title="Only mark this if the customer explicitly agreed to receive WhatsApp messages." disabled={saving} onClick={() => void updateCustomerWhatsAppOptIn(String(row.id), row.whatsapp_opt_in !== true)}>{valueFor(row, column)}</button>
+            : column === 'sms_opt_in' && page === 'Customers 360' && canManage
+              ? <button type="button" className={`consent-toggle ${row.sms_opt_in === true ? 'enabled' : ''}`} title="Only mark this if the customer explicitly agreed to receive SMS messages." disabled={saving} onClick={() => void updateCustomerSmsOptIn(String(row.id), row.sms_opt_in !== true)}>{valueFor(row, column)}</button>
+              : valueFor(row, column)}
+        </td>)}{['Services & Jobs', 'SERVICE STATUS', 'Service Calendar'].includes(page) && <td>{canUpdateJobs ? <select value={String(row.status)} onChange={(event) => void updateJobStatus(String(row.id), event.target.value)}><option>Scheduled</option><option>Technician En Route</option><option>In Progress</option><option>Completed</option><option>Cancelled</option></select> : valueFor(row, 'status')}</td>}</tr>)}
       </tbody></table></div>}
       <div className="table-footer"><span>Page {pageIndex + 1} · Maximum {pageSize} rows per page</span><div><button className="icon-button" disabled={pageIndex === 0} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}><ChevronLeft size={15} /></button><button className="icon-button" disabled={rows.length < pageSize} onClick={() => setPageIndex((value) => value + 1)}><ChevronRight size={15} /></button></div></div>
     </section>}
@@ -578,6 +705,7 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
       <label className="field-label">EMAIL<input name="email" type="email" maxLength={254} /></label><label className="field-label">AREA<input name="area" maxLength={120} /></label>
       <label className="field-label">CITY<input name="city" maxLength={120} /></label><label className="field-label">ADDRESS<input name="address" maxLength={500} /></label>
       <label className="consent-field span-two"><input name="whatsapp_opt_in" type="checkbox" /><span>Customer has explicitly opted in to WhatsApp messages.</span></label>
+      <label className="consent-field span-two"><input name="sms_opt_in" type="checkbox" /><span>Customer has explicitly opted in to SMS messages.</span></label>
     </div><div className="modal-actions"><button type="button" className="button" onClick={() => setShowCustomerForm(false)}>Cancel</button><button className="button primary">Save customer</button></div></form></Modal>}
     {showJobForm && <Modal title="Book a service" onClose={() => setShowJobForm(false)}><form className="modal-form" onSubmit={bookJob}><div className="form-grid">
       <label className="field-label span-two">FIND CUSTOMER<input value={bookingCustomerSearch} onChange={(event) => setBookingCustomerSearch(event.target.value)} placeholder="Search customer name" /></label>
@@ -595,6 +723,16 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
       <p className="whatsapp-policy-note">Messages are sent one at a time and only within 24 hours of the customer messaging your WhatsApp number. Record opt-in only after the customer agrees.</p>
       {whatsAppError && <p className="form-error" role="alert">{whatsAppError}</p>}
       <div className="modal-actions"><button type="button" className="button" onClick={() => setShowWhatsAppForm(false)}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Sending…' : 'Send message'}</button></div>
+    </form></Modal>}
+    {showSmsForm && <Modal title="Send SMS message" onClose={() => setShowSmsForm(false)}><form className="modal-form" onSubmit={sendSmsMessage}>
+      <div className="form-grid">
+        <label className="field-label span-two">FIND OPTED-IN CUSTOMER<input value={bookingCustomerSearch} onChange={(event) => setBookingCustomerSearch(event.target.value)} placeholder="Search customer name" /></label>
+        <label className="field-label span-two">CUSTOMER<select name="customer_id" required defaultValue=""><option value="" disabled>Select an opted-in customer</option>{customerOptions.filter((customer) => customer.sms_opt_in === true).map((customer) => <option value={String(customer.id)} key={String(customer.id)}>{String(customer.full_name)} · {String(customer.phone)}</option>)}</select></label>
+        <label className="field-label span-two">MESSAGE<textarea name="message" required maxLength={1600} rows={5} placeholder="Write the message matching your approved MSG91 DLT flow" /></label>
+      </div>
+      <p className="whatsapp-policy-note">Only opted-in customers can receive SMS. The server sends this text as VAR1 in the configured MSG91 flow; that flow must be approved and contain the matching DLT variable.</p>
+      {smsError && <p className="form-error" role="alert">{smsError}</p>}
+      <div className="modal-actions"><button type="button" className="button" onClick={() => setShowSmsForm(false)}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Sending…' : 'Send SMS'}</button></div>
     </form></Modal>}
     {createRecordPage && <Modal title={`Add ${pageConfig[createRecordPage].title.toLowerCase()}`} onClose={() => setCreateRecordPage(null)}><form className="modal-form" onSubmit={addRecord}>
       <div className="form-grid">
@@ -627,8 +765,11 @@ export default function Workspace({ page, tenantId, role, theme, tenant, onToast
         </>}
         {createRecordPage === 'WhatsApp Automation' && <>
           <label className="field-label">RULE NAME<input name="name" required maxLength={120} /></label><label className="field-label">CHANNEL<select name="channel"><option value="whatsapp">WhatsApp</option><option value="email">Email</option><option value="sms">SMS</option><option value="in_app">In-app</option></select></label>
-          <label className="field-label span-two">TRIGGER<input name="trigger_type" required maxLength={120} placeholder="e.g. amc_expiring" /></label>
-          <label className="field-label span-two">MESSAGE TEMPLATE<textarea name="message_template" maxLength={4000} /></label><label className="field-label"><span>ENABLE RULE</span><input name="is_enabled" type="checkbox" /></label>
+          <label className="field-label span-two">TRIGGER<select name="trigger_type"><option value="job_created">Service job booked</option><option value="job_status">Service job status changes</option><option value="invoice_created">Invoice created</option><option value="amc_expiry">AMC expiry reminder</option></select></label>
+          <label className="field-label span-two">MESSAGE TEMPLATE<textarea name="message_template" required maxLength={1600} placeholder="Use {customer_name}, {job_number}, {status}, {invoice_number}, {amount}, {expiry_date}, or {scheduled_date}" /></label>
+          <label className="field-label">MSG91 FLOW ID<input name="msg91_flow_id" maxLength={100} placeholder="Optional; defaults to server setting" /></label>
+          <label className="field-label">DAYS BEFORE AMC EXPIRY<input name="days_before" type="number" min="1" max="90" defaultValue="7" /></label>
+          <label className="field-label"><span>ENABLE RULE</span><input name="is_enabled" type="checkbox" /></label>
         </>}
       </div>
       <div className="modal-actions"><button type="button" className="button" onClick={() => setCreateRecordPage(null)}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button></div>
